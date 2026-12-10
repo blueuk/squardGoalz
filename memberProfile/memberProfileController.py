@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
-from auth import get_session_userid, require_self_or_permission
+from auth import require_self_or_permission, require_member
 from memberProfile import memberProfileService
 
 router = APIRouter(prefix='/profile', tags=['MemberProfile'])
@@ -21,16 +21,14 @@ class ProfileSaveResponse(BaseModel):
     message: str
     version: Optional[str] = None
 
-@router.get('/search', response_model=List[ProfileVersionResponse])
+@router.get('/search', response_model=List[ProfileVersionResponse], dependencies=[Depends(require_member)])
 async def search(team_uid: str, request: Request, member_uid: Optional[str] = None, db: AsyncSession = Depends(get_db)):
-    """[로그인] 프로필 사진이 있는 멤버와 버전을 조회합니다 (이미지 본문 제외)."""
-    get_session_userid(request)
+    """[팀원] 프로필 사진이 있는 멤버와 버전을 조회합니다 (이미지 본문 제외)."""
     return await memberProfileService.get_versions(db, team_uid, member_uid)
 
-@router.get('/image/{team_uid}/{member_uid}')
+@router.get('/image/{team_uid}/{member_uid}', dependencies=[Depends(require_member)])
 async def image(team_uid: str, member_uid: str, request: Request, db: AsyncSession = Depends(get_db)):
-    """[로그인] 프로필 사진. 주소에 버전(v)이 붙으므로 브라우저가 오래 저장해도 됨"""
-    get_session_userid(request)
+    """[팀원] 프로필 사진. 주소에 버전(v)이 붙으므로 브라우저가 오래 저장해도 됨"""
     obj = await memberProfileService.get_image(db, team_uid, member_uid)
     if not obj:
         raise HTTPException(status_code=404, detail="프로필 사진이 없습니다.")

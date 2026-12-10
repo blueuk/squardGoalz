@@ -2,14 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import get_admin_userid
+from auth import get_admin_userid, require_member
 from stardium.stardiumRequest import *
 from stardium.stardiumResponse import *
 from stardium import stardiumService
 
 router = APIRouter(prefix='/stardium', tags=['Stardium'])
 
-@router.get('/search', response_model=List[StardiumResponse])
+@router.get('/search', response_model=List[StardiumResponse], dependencies=[Depends(require_member)])
 async def search(req: StardiumSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     return await stardiumService.get(db, req)
 

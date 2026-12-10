@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 
 from database import get_db
-from auth import require_permission, require_self_or_permission
+from auth import require_permission, require_self_or_permission, require_member
 from teamMember.teamMemberRequest import (
     TeamMemberSearchRequest, TeamMemberInsertRequest,
     TeamMemberUpdateRequest, TeamMemberTerminateRequest,
@@ -15,7 +15,7 @@ from teamMember import teamMemberService
 
 router = APIRouter(prefix="/team_member", tags=["TeamMember"])
 
-@router.get("/search", response_model=List[TeamMemberResponse])
+@router.get("/search", response_model=List[TeamMemberResponse], dependencies=[Depends(require_member)])
 async def search_team_members(req: TeamMemberSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     """GET 방식으로 team_info_b와 조인하여 멤버를 검색합니다 (teamname, member_name LIKE)."""
     try:

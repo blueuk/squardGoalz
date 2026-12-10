@@ -1,0 +1,13 @@
+# Packages the server uses directly (ASCII only: pip on Windows reads this as cp949).
+# After a change, rebuild requirements.txt with:
+#   uv pip compile requirements.in --universal --fork-strategy fewest --python-version 3.10 --annotation-style line --no-header -o requirements.txt
+fastapi
+starlette
+uvicorn
+pydantic
+sqlalchemy[asyncio]
+asyncpg
+httpx
+itsdangerous
+python-dotenv
+python-multipart

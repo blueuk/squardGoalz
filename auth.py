@@ -1,7 +1,8 @@
 """공통 인증 / 권한 확인"""
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from database import get_db
 from models.UserB import UserB
 from models.TeamMemberL import TeamMemberL
 from models.AuthRolePermissionL import AuthRolePermissionL
@@ -30,17 +31,26 @@ async def get_permissions(db: AsyncSession, userid: str) -> list:
     auth_cd = await get_auth_cd(db, userid)
     if auth_cd == ADMIN_AUTH_CD:
         return list(ALL_CODES)
-    if not auth_cd:
+    # 승인 대기 계정은 역할에 권한이 있어도 쓸 수 없음
+    if not auth_cd or not await is_approved(db, userid):
         return []
     result = await db.execute(select(AuthRolePermissionL.perm_cd).where(AuthRolePermissionL.auth_cd == auth_cd))
     return list(result.scalars().all())
 
-async def is_member_linked(db: AsyncSession, userid: str) -> bool:
-    """선수 명단(탈퇴하지 않은 멤버)에 연결된 계정인지. 아니면 가입 승인 대기"""
-    result = await db.execute(
-        select(TeamMemberL.member_uid).where(TeamMemberL.user_id == userid, TeamMemberL.terminate_dt.is_(None)).limit(1)
-    )
-    return result.scalar() is not None
+async def is_approved(db: AsyncSession, userid: str) -> bool:
+    """가입한 계정 중 선수 명단(탈퇴하지 않은 멤버)에 연결됐거나 관리자인지. 아니면 가입 승인 대기"""
+    linked = select(TeamMemberL.member_uid).where(
+        TeamMemberL.user_id == userid, TeamMemberL.terminate_dt.is_(None)).exists()
+    result = await db.execute(select(or_(UserB.auth_cd == ADMIN_AUTH_CD, linked)).where(UserB.userid == userid))
+    return bool(result.scalar())
+
+async def require_member(request: Request, db: AsyncSession = Depends(get_db)) -> str:
+    """로그인 + 승인된 팀원(또는 관리자)만. 카카오 로그인만 하면 누구나 세션이 생기므로 팀 정보 조회에는 이것을 사용
+    사용법: @router.get('/search', dependencies=[Depends(require_member)])"""
+    userid = get_session_userid(request)
+    if not await is_approved(db, userid):
+        raise HTTPException(status_code=403, detail="가입 승인 후 이용할 수 있습니다.")
+    return userid
 
 async def has_permission(db: AsyncSession, userid: str, perm_cd: str) -> bool:
     return perm_cd in await get_permissions(db, userid)

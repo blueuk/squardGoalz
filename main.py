@@ -42,10 +42,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Squard Goalz API", lifespan=lifespan)
 
 # 세션 미들웨어 등록 (세션 쿠키 관리에 필요)
-app.add_middleware(
-    SessionMiddleware, 
-    secret_key=os.getenv("AES_SECRET_KEY", "default-secret-key-for-session")
-)
+# 비밀키가 없으면 누구나 로그인 쿠키를 만들 수 있으므로 서버를 켜지 않음
+SESSION_SECRET = os.getenv("AES_SECRET_KEY")
+if not SESSION_SECRET:
+    raise RuntimeError("AES_SECRET_KEY 가 설정되지 않았습니다.")
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
 
 # 허용할 프론트엔드 주소 지정
 origins = [
