@@ -1,15 +1,14 @@
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, Request
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, exists
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from auth import get_session_userid, has_permission
+from auth import ADMIN_AUTH_CD, get_session_userid
 from models.UserB import UserB
 from models.TeamMemberL import TeamMemberL
 from models.TeamPost import TeamPostL, TeamPostCommentL, TeamPostLikeL, TeamPostViewL, TeamPostH, TeamPostPollL
 from teamPost import teamPostRequest, pollService, postImageService, richText
 
-MANAGE = 'post.manage'  # 관리자 전용: 공지 등록, 상단 고정, 다른 사람 글·덧글 삭제, 로그 조회
 TITLE_MAX = 100
 CONTENT_MAX = 5000  # 서식을 뺀 글자 수
 HTML_MAX = 100000
@@ -18,7 +17,7 @@ LOG_LIMIT = 100
 KST = timezone(timedelta(hours=9))
 
 class Viewer:
-    """요청한 사람: 계정, 화면에 보일 이름, 게시판 관리 권한"""
+    """요청한 사람: 계정, 화면에 보일 이름, 게시판 관리 권한(post.manage: 관리자 전용이라 역할만 보면 됨)"""
     def __init__(self, userid: str, name: str, manager: bool):
         self.userid = userid
         self.name = name
@@ -28,31 +27,49 @@ def _now() -> datetime:
     """작성일시를 화면에 그대로 보여주므로 서버 시간대와 상관없이 한국시간으로 저장"""
     return datetime.now(KST).replace(tzinfo=None, microsecond=0)
 
-async def get_viewer(request: Request, db: AsyncSession, team_uid: str) -> Viewer:
-    """로그인 + 팀 선수 명단에 연결된 회원(또는 관리자)만 게시판을 쓸 수 있음"""
-    userid = get_session_userid(request)
-    member_name = (await db.execute(select(TeamMemberL.member_name).where(
-        TeamMemberL.team_uid == team_uid, TeamMemberL.user_id == userid, TeamMemberL.terminate_dt.is_(None),
-    ).limit(1))).scalar()
-    manager = await has_permission(db, userid, MANAGE)
+# 서버와 DB 사이 왕복이 느리므로(한 번에 약 0.17초) 글·권한·개수를 쿼리 한 번으로 함께 읽음
+
+def _viewer_columns(userid: str, team_uid) -> list:
+    """_viewer() 에 넘길 컬럼: 팀 선수 명단의 이름, 역할, 계정 이름"""
+    return [
+        select(TeamMemberL.member_name).where(
+            TeamMemberL.team_uid == team_uid, TeamMemberL.user_id == userid, TeamMemberL.terminate_dt.is_(None),
+        ).limit(1).scalar_subquery(),
+        select(UserB.auth_cd).where(UserB.userid == userid).scalar_subquery(),
+        select(UserB.username).where(UserB.userid == userid).scalar_subquery(),
+    ]
+
+def _viewer(userid: str, member_name, auth_cd, username) -> Viewer:
+    """팀 선수 명단에 연결된 회원(또는 관리자)만 게시판을 쓸 수 있음"""
+    manager = auth_cd == ADMIN_AUTH_CD
     if member_name is None and not manager:
         raise HTTPException(status_code=403, detail="팀 회원만 이용할 수 있습니다.")
-    name = member_name or (await db.execute(select(UserB.username).where(UserB.userid == userid))).scalar()
-    return Viewer(userid, name or '알 수 없음', manager)
+    return Viewer(userid, member_name or username or '알 수 없음', manager)
 
-async def _post(db: AsyncSession, post_seq: int) -> TeamPostL:
-    post = (await db.execute(select(TeamPostL).where(
-        TeamPostL.post_seq == post_seq, TeamPostL.delete_yn == 'N'))).scalars().first()
-    if not post:
+async def get_viewer(request: Request, db: AsyncSession, team_uid: str) -> Viewer:
+    userid = get_session_userid(request)
+    return _viewer(userid, *(await db.execute(select(*_viewer_columns(userid, team_uid)))).one())
+
+async def _open(request: Request, db: AsyncSession, post_seq: int, *extra) -> tuple:
+    """글을 읽고 권한을 확인. (글, 요청한 사람, *extra 값)"""
+    userid = get_session_userid(request)
+    row = (await db.execute(select(TeamPostL, *_viewer_columns(userid, TeamPostL.team_uid), *extra).where(
+        TeamPostL.post_seq == post_seq, TeamPostL.delete_yn == 'N'))).first()
+    if not row:
         raise HTTPException(status_code=404, detail="삭제되었거나 없는 게시글입니다.")
-    return post
+    return row[0], _viewer(userid, *row[1:4]), *row[4:]
 
-async def _comment(db: AsyncSession, comment_seq: int) -> TeamPostCommentL:
-    comment = (await db.execute(select(TeamPostCommentL).where(
-        TeamPostCommentL.comment_seq == comment_seq, TeamPostCommentL.delete_yn == 'N'))).scalars().first()
-    if not comment:
+async def _open_comment(request: Request, db: AsyncSession, comment_seq: int, *extra) -> tuple:
+    """덧글을 읽고 권한을 확인. (덧글, 요청한 사람, *extra 값)"""
+    userid = get_session_userid(request)
+    row = (await db.execute(
+        select(TeamPostCommentL, *_viewer_columns(userid, TeamPostL.team_uid), *extra)
+        .join(TeamPostL, TeamPostL.post_seq == TeamPostCommentL.post_seq)
+        .where(TeamPostCommentL.comment_seq == comment_seq, TeamPostCommentL.delete_yn == 'N', TeamPostL.delete_yn == 'N')
+    )).first()
+    if not row:
         raise HTTPException(status_code=404, detail="삭제되었거나 없는 덧글입니다.")
-    return comment
+    return row[0], _viewer(userid, *row[1:4]), *row[4:]
 
 def _text(value: str, label: str, limit: int) -> str:
     value = value.strip()
@@ -68,82 +85,83 @@ def _log(db: AsyncSession, post: TeamPostL, action_cd: str, viewer: Viewer):
         title=post.title, content=post.content, html_yn=post.html_yn, create_id=viewer.userid, create_name=viewer.name, create_dt=_now(),
     ))
 
-async def _like_count(db: AsyncSession, target_cd: str, target_seq: int) -> int:
-    return (await db.execute(select(func.count()).select_from(TeamPostLikeL).where(
-        TeamPostLikeL.target_cd == target_cd, TeamPostLikeL.target_seq == target_seq))).scalar()
+def _count(model, *where):
+    return select(func.count()).select_from(model).where(*where).scalar_subquery()
 
-async def _summaries(db: AsyncSession, posts: list) -> list:
-    """목록·상세 공통: 조회·좋아요·덧글 수를 한 번에 붙임"""
-    seqs = [p.post_seq for p in posts]
-    if not seqs:
-        return []
-    views = dict((await db.execute(select(TeamPostViewL.post_seq, func.count()).where(
-        TeamPostViewL.post_seq.in_(seqs)).group_by(TeamPostViewL.post_seq))).all())
-    likes = dict((await db.execute(select(TeamPostLikeL.target_seq, func.count()).where(
-        TeamPostLikeL.target_cd == 'post', TeamPostLikeL.target_seq.in_(seqs)).group_by(TeamPostLikeL.target_seq))).all())
-    comments = dict((await db.execute(select(TeamPostCommentL.post_seq, func.count()).where(
-        TeamPostCommentL.post_seq.in_(seqs), TeamPostCommentL.delete_yn == 'N').group_by(TeamPostCommentL.post_seq))).all())
-    polls = set((await db.execute(select(TeamPostPollL.post_seq).where(TeamPostPollL.post_seq.in_(seqs)))).scalars().all())
-    return [{
-        'post_seq': p.post_seq, 'category_cd': p.category_cd, 'title': p.title, 'pinned': p.pin_yn == 'Y',
-        'writer_name': p.create_name or '알 수 없음', 'create_dt': p.create_dt, 'update_dt': p.update_dt,
-        'view_count': views.get(p.post_seq, 0), 'like_count': likes.get(p.post_seq, 0), 'comment_count': comments.get(p.post_seq, 0),
-        'has_poll': p.post_seq in polls,
-    } for p in posts]
+def _likes(target_cd: str, target_seq) -> list:
+    return [TeamPostLikeL.target_cd == target_cd, TeamPostLikeL.target_seq == target_seq]
 
-async def get_list(db: AsyncSession, req: teamPostRequest.PostListRequest):
+def _liked(target_cd: str, target_seq, userid: str):
+    return exists().where(*_likes(target_cd, target_seq), TeamPostLikeL.userid == userid)
+
+def _summary_columns() -> list:
+    """목록·상세 공통: 글마다 붙는 조회·좋아요·덧글 수, 투표 여부"""
+    P = TeamPostL.post_seq
+    return [
+        _count(TeamPostViewL, TeamPostViewL.post_seq == P).label('view_count'),
+        _count(TeamPostLikeL, *_likes('post', P)).label('like_count'),
+        _count(TeamPostCommentL, TeamPostCommentL.post_seq == P, TeamPostCommentL.delete_yn == 'N').label('comment_count'),
+        exists().where(TeamPostPollL.post_seq == P).label('has_poll'),
+    ]
+
+async def get_list(request: Request, db: AsyncSession, req: teamPostRequest.PostListRequest):
     """고정 글 먼저, 그다음 최신순"""
+    userid = get_session_userid(request)
     where = [TeamPostL.team_uid == req.team_uid, TeamPostL.delete_yn == 'N']
     if req.category_cd:
         where.append(TeamPostL.category_cd == req.category_cd)
-    total = (await db.execute(select(func.count()).select_from(TeamPostL).where(*where))).scalar()
-    posts = (await db.execute(
-        select(TeamPostL).where(*where).order_by(TeamPostL.pin_yn.desc(), TeamPostL.post_seq.desc())
-        .offset(req.offset).limit(req.limit)
-    )).scalars().all()
-    return {'total': total, 'items': await _summaries(db, posts)}
+    posts = select(
+        TeamPostL.post_seq, TeamPostL.category_cd, TeamPostL.title, (TeamPostL.pin_yn == 'Y').label('pinned'),
+        func.coalesce(TeamPostL.create_name, '알 수 없음').label('writer_name'), TeamPostL.create_dt, TeamPostL.update_dt,
+        *_summary_columns(),
+    ).where(*where).order_by(TeamPostL.pin_yn.desc(), TeamPostL.post_seq.desc()).offset(req.offset).limit(req.limit)
+    *viewer, total, items = (await db.execute(select(
+        *_viewer_columns(userid, req.team_uid), _count(TeamPostL, *where), pollService.json_rows(posts)))).one()
+    _viewer(userid, *viewer)
+    return {'total': total, 'items': items or []}
+
+def _comment_view(c: dict, viewer: Viewer) -> dict:
+    own = c['create_id'] == viewer.userid
+    return {
+        'comment_seq': c['comment_seq'], 'content': c['content'], 'writer_name': c['create_name'] or '알 수 없음',
+        'create_dt': c['create_dt'], 'update_dt': c['update_dt'], 'like_count': c['like_count'], 'liked': c['liked'],
+        'can_edit': own, 'can_delete': own or viewer.manager,
+    }
 
 async def get_detail(request: Request, db: AsyncSession, post_seq: int):
-    post = await _post(db, post_seq)
-    viewer = await get_viewer(request, db, post.team_uid)
-    comments = (await db.execute(select(TeamPostCommentL).where(
-        TeamPostCommentL.post_seq == post_seq, TeamPostCommentL.delete_yn == 'N',
-    ).order_by(TeamPostCommentL.comment_seq.asc()))).scalars().all()
-    seqs = [c.comment_seq for c in comments]
-    likes, mine = {}, set()
-    if seqs:
-        is_comment = [TeamPostLikeL.target_cd == 'comment', TeamPostLikeL.target_seq.in_(seqs)]
-        likes = dict((await db.execute(select(TeamPostLikeL.target_seq, func.count()).where(*is_comment)
-                                       .group_by(TeamPostLikeL.target_seq))).all())
-        mine = set((await db.execute(select(TeamPostLikeL.target_seq).where(
-            *is_comment, TeamPostLikeL.userid == viewer.userid))).scalars().all())
-    liked = await db.get(TeamPostLikeL, ('post', post_seq, viewer.userid)) is not None
+    userid = get_session_userid(request)
+    C = TeamPostCommentL
+    comments = select(
+        C.comment_seq, C.content, C.create_id, C.create_name, C.create_dt, C.update_dt,
+        _count(TeamPostLikeL, *_likes('comment', C.comment_seq)).label('like_count'),
+        _liked('comment', C.comment_seq, userid).label('liked'),
+    ).where(C.post_seq == post_seq, C.delete_yn == 'N').order_by(C.comment_seq)
+    post, viewer, view_count, like_count, comment_count, has_poll, liked, comments, *poll = await _open(
+        request, db, post_seq, *_summary_columns(), _liked('post', TeamPostL.post_seq, userid),
+        pollService.json_rows(comments), *pollService.columns(post_seq))
     own = post.create_id == viewer.userid
     return {
-        **(await _summaries(db, [post]))[0],
+        'post_seq': post.post_seq, 'category_cd': post.category_cd, 'title': post.title, 'pinned': post.pin_yn == 'Y',
+        'writer_name': post.create_name or '알 수 없음', 'create_dt': post.create_dt, 'update_dt': post.update_dt,
+        'view_count': view_count, 'like_count': like_count, 'comment_count': comment_count, 'has_poll': has_poll,
         'content': post.content,
         'html': post.html_yn == 'Y',
-        'poll': await pollService.get(db, post_seq, viewer.userid, _now()),
+        'poll': pollService.view(*poll, viewer.userid, _now()),
         'liked': liked,
         'can_edit': own and (post.category_cd != 'notice' or viewer.manager),
         'can_delete': own or viewer.manager,
         'can_pin': viewer.manager,
-        'comments': [{
-            'comment_seq': c.comment_seq, 'content': c.content, 'writer_name': c.create_name or '알 수 없음',
-            'create_dt': c.create_dt, 'update_dt': c.update_dt,
-            'like_count': likes.get(c.comment_seq, 0), 'liked': c.comment_seq in mine,
-            'can_edit': c.create_id == viewer.userid, 'can_delete': c.create_id == viewer.userid or viewer.manager,
-        } for c in comments],
+        'comments': [_comment_view(c, viewer) for c in comments or []],
     }
 
 async def add_view(request: Request, db: AsyncSession, post_seq: int) -> int:
     """읽음 기록: 같은 사람은 한 번만 셈"""
-    post = await _post(db, post_seq)
-    viewer = await get_viewer(request, db, post.team_uid)
+    _, viewer, others = await _open(request, db, post_seq, _count(
+        TeamPostViewL, TeamPostViewL.post_seq == post_seq, TeamPostViewL.userid != get_session_userid(request)))
     await db.execute(insert(TeamPostViewL).values(
         post_seq=post_seq, userid=viewer.userid, create_dt=_now()).on_conflict_do_nothing())
     await db.commit()
-    return (await db.execute(select(func.count()).select_from(TeamPostViewL).where(TeamPostViewL.post_seq == post_seq))).scalar()
+    return others + 1
 
 async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSaveRequest) -> int:
     title = _text(req.title, '제목', TITLE_MAX)
@@ -162,8 +180,7 @@ async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSave
         post = TeamPostL(team_uid=req.team_uid, pin_yn='N', delete_yn='N',
                          create_id=viewer.userid, create_name=viewer.name, create_dt=_now())
     else:
-        post = await _post(db, req.post_seq)
-        viewer = await get_viewer(request, db, post.team_uid)
+        post, viewer = await _open(request, db, req.post_seq)
         if post.create_id != viewer.userid:
             raise HTTPException(status_code=403, detail="자신이 쓴 글만 수정할 수 있습니다.")
     if 'notice' in (req.category_cd, post.category_cd) and not viewer.manager:
@@ -189,8 +206,7 @@ async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSave
     return post.post_seq
 
 async def remove(request: Request, db: AsyncSession, post_seq: int):
-    post = await _post(db, post_seq)
-    viewer = await get_viewer(request, db, post.team_uid)
+    post, viewer = await _open(request, db, post_seq)
     if post.create_id != viewer.userid and not viewer.manager:
         raise HTTPException(status_code=403, detail="자신이 쓴 글만 삭제할 수 있습니다.")
     _log(db, post, 'delete', viewer)
@@ -198,8 +214,7 @@ async def remove(request: Request, db: AsyncSession, post_seq: int):
     await db.commit()
 
 async def pin(request: Request, db: AsyncSession, req: teamPostRequest.PostPinRequest):
-    post = await _post(db, req.post_seq)
-    viewer = await get_viewer(request, db, post.team_uid)
+    post, viewer = await _open(request, db, req.post_seq)
     if not viewer.manager:
         raise HTTPException(status_code=403, detail="상단 고정은 관리자만 할 수 있습니다.")
     pin_yn = 'Y' if req.pin else 'N'
@@ -209,22 +224,20 @@ async def pin(request: Request, db: AsyncSession, req: teamPostRequest.PostPinRe
     await db.commit()
 
 async def like(request: Request, db: AsyncSession, req: teamPostRequest.PostLikeRequest):
-    post_seq = req.target_seq if req.target_cd == 'post' else (await _comment(db, req.target_seq)).post_seq
-    viewer = await get_viewer(request, db, (await _post(db, post_seq)).team_uid)
+    _, viewer, others = await (_open if req.target_cd == 'post' else _open_comment)(request, db, req.target_seq, _count(
+        TeamPostLikeL, *_likes(req.target_cd, req.target_seq), TeamPostLikeL.userid != get_session_userid(request)))
     if req.like:
         await db.execute(insert(TeamPostLikeL).values(
             target_cd=req.target_cd, target_seq=req.target_seq, userid=viewer.userid, create_dt=_now(),
         ).on_conflict_do_nothing())
     else:
         await db.execute(delete(TeamPostLikeL).where(
-            TeamPostLikeL.target_cd == req.target_cd, TeamPostLikeL.target_seq == req.target_seq,
-            TeamPostLikeL.userid == viewer.userid))
+            *_likes(req.target_cd, req.target_seq), TeamPostLikeL.userid == viewer.userid))
     await db.commit()
-    return {'liked': req.like, 'like_count': await _like_count(db, req.target_cd, req.target_seq)}
+    return {'liked': req.like, 'like_count': others + (1 if req.like else 0)}
 
 async def vote(request: Request, db: AsyncSession, req: teamPostRequest.PollVoteRequest):
-    post = await _post(db, req.post_seq)
-    viewer = await get_viewer(request, db, post.team_uid)
+    _, viewer = await _open(request, db, req.post_seq)
     await pollService.vote(db, req.post_seq, req.option_seqs, viewer.userid, viewer.name, _now())
     await db.commit()
     return await pollService.get(db, req.post_seq, viewer.userid, _now())
@@ -250,22 +263,28 @@ async def get_image(request: Request, db: AsyncSession, image_seq: int):
 async def save_comment(request: Request, db: AsyncSession, req: teamPostRequest.CommentSaveRequest):
     content = _text(req.content, '덧글', COMMENT_MAX)
     if req.comment_seq is None:
-        viewer = await get_viewer(request, db, (await _post(db, req.post_seq)).team_uid)
-        db.add(TeamPostCommentL(post_seq=req.post_seq, content=content, delete_yn='N',
-                                create_id=viewer.userid, create_name=viewer.name, create_dt=_now()))
+        _, viewer = await _open(request, db, req.post_seq)
+        comment = TeamPostCommentL(post_seq=req.post_seq, content=content, delete_yn='N',
+                                   create_id=viewer.userid, create_name=viewer.name, create_dt=_now())
+        db.add(comment)
+        like_count, liked = 0, False
     else:
-        comment = await _comment(db, req.comment_seq)
-        viewer = await get_viewer(request, db, (await _post(db, comment.post_seq)).team_uid)
+        comment, viewer, like_count, liked = await _open_comment(
+            request, db, req.comment_seq, _count(TeamPostLikeL, *_likes('comment', req.comment_seq)),
+            _liked('comment', req.comment_seq, get_session_userid(request)))
         if comment.create_id != viewer.userid:
             raise HTTPException(status_code=403, detail="자신이 쓴 덧글만 수정할 수 있습니다.")
         if comment.content != content:
             comment.content = content
             comment.update_id, comment.update_dt = viewer.userid, _now()
     await db.commit()
+    return _comment_view({
+        'comment_seq': comment.comment_seq, 'content': comment.content, 'create_id': comment.create_id, 'create_name': comment.create_name,
+        'create_dt': comment.create_dt, 'update_dt': comment.update_dt, 'like_count': like_count, 'liked': liked,
+    }, viewer)
 
 async def remove_comment(request: Request, db: AsyncSession, comment_seq: int):
-    comment = await _comment(db, comment_seq)
-    viewer = await get_viewer(request, db, (await _post(db, comment.post_seq)).team_uid)
+    comment, viewer = await _open_comment(request, db, comment_seq)
     if comment.create_id != viewer.userid and not viewer.manager:
         raise HTTPException(status_code=403, detail="자신이 쓴 덧글만 삭제할 수 있습니다.")
     comment.delete_yn = 'Y'
