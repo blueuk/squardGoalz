@@ -2,7 +2,7 @@
 from datetime import datetime
 from typing import Optional
 from fastapi import HTTPException
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, JSON
 from sqlalchemy.ext.asyncio import AsyncSession
 from models.TeamPost import TeamPostPollL, TeamPostPollOptionL, TeamPostPollVoteL
 from teamPost.teamPostRequest import PollInput
@@ -76,27 +76,43 @@ async def save(db: AsyncSession, post_seq: int, poll: Optional[PollInput], now: 
 def _yn(value: bool) -> str:
     return 'Y' if value else 'N'
 
-async def get(db: AsyncSession, post_seq: int, userid: str, now: datetime) -> Optional[dict]:
+def json_rows(query):
+    """여러 행을 JSON 목록 하나로 (왕복 한 번에 함께 읽기 위함). 행이 없으면 None"""
+    rows = query.subquery()
+    return select(func.json_agg(func.row_to_json(rows.table_valued()), type_=JSON)).scalar_subquery()
+
+def columns(post_seq) -> list:
+    """투표·항목·참여를 다른 쿼리에 붙여 함께 읽는 컬럼. 결과는 view() 에 그대로 넘김"""
+    P, O, V = TeamPostPollL, TeamPostPollOptionL, TeamPostPollVoteL
+    return [json_rows(q) for q in (
+        select(P).where(P.post_seq == post_seq),
+        select(O).where(O.post_seq == post_seq).order_by(O.option_no),
+        select(V).where(V.post_seq == post_seq).order_by(V.create_dt, V.voter_name),
+    )]
+
+def view(polls, options, votes, userid: str, now: datetime) -> Optional[dict]:
     """화면에 보낼 투표. 익명이면 이름을, 마감 전 비공개면 항목별 결과를 아예 보내지 않음"""
-    poll = await db.get(TeamPostPollL, post_seq, populate_existing=True)
-    if poll is None:
+    if not polls:
         return None
-    votes = (await db.execute(select(TeamPostPollVoteL).where(
-        TeamPostPollVoteL.post_seq == post_seq).order_by(TeamPostPollVoteL.create_dt, TeamPostPollVoteL.voter_name))).scalars().all()
-    closed = now >= poll.end_dt
-    anonymous = poll.anonymous_yn == 'Y'
-    visible = closed or poll.hide_result_yn != 'Y'
+    poll, options, votes = polls[0], options or [], votes or []
+    end_dt = datetime.fromisoformat(poll['end_dt'])
+    closed = now >= end_dt
+    anonymous = poll['anonymous_yn'] == 'Y'
+    visible = closed or poll['hide_result_yn'] != 'Y'
     return {
-        'question': poll.question, 'anonymous': anonymous, 'multiple': poll.multiple_yn == 'Y',
-        'hide_result': poll.hide_result_yn == 'Y', 'end_dt': poll.end_dt, 'closed': closed, 'result_visible': visible,
-        'voter_count': len({v.userid for v in votes}),
-        'my_options': [v.option_seq for v in votes if v.userid == userid],
+        'question': poll['question'], 'anonymous': anonymous, 'multiple': poll['multiple_yn'] == 'Y',
+        'hide_result': poll['hide_result_yn'] == 'Y', 'end_dt': end_dt, 'closed': closed, 'result_visible': visible,
+        'voter_count': len({v['userid'] for v in votes}),
+        'my_options': [v['option_seq'] for v in votes if v['userid'] == userid],
         'options': [{
-            'option_seq': o.option_seq, 'content': o.content,
-            'count': sum(v.option_seq == o.option_seq for v in votes) if visible else None,
-            'voters': [v.voter_name or '알 수 없음' for v in votes if v.option_seq == o.option_seq] if visible and not anonymous else [],
-        } for o in await _options(db, post_seq)],
+            'option_seq': o['option_seq'], 'content': o['content'],
+            'count': sum(v['option_seq'] == o['option_seq'] for v in votes) if visible else None,
+            'voters': [v['voter_name'] or '알 수 없음' for v in votes if v['option_seq'] == o['option_seq']] if visible and not anonymous else [],
+        } for o in options],
     }
+
+async def get(db: AsyncSession, post_seq: int, userid: str, now: datetime) -> Optional[dict]:
+    return view(*(await db.execute(select(*columns(post_seq)))).one(), userid, now)
 
 async def vote(db: AsyncSession, post_seq: int, option_seqs: list, userid: str, name: str, now: datetime):
     """투표하기. 마감 전에는 다시 골라 바꿀 수 있고, 빈 목록이면 취소"""
