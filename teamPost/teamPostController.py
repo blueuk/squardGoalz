@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
@@ -7,9 +8,9 @@ from teamPost.teamPostRequest import (
     CommentSaveRequest, CommentDeleteRequest, PollVoteRequest,
 )
 from teamPost.teamPostResponse import (
-    PostListResponse, PostDetailResponse, PostLogResponse, PostSaveResponse, LikeResponse, ViewResponse, PollResponse, MessageResponse,
+    PostListResponse, PostDetailResponse, PostLogResponse, PostSaveResponse, LikeResponse, ViewResponse, PollResponse, ImageResponse, MessageResponse,
 )
-from teamPost import teamPostService
+from teamPost import postImageService, teamPostService
 
 # 모든 기능은 팀 회원(선수 명단에 연결된 계정) 또는 관리자만 사용. 권한 확인은 서비스에서 글의 팀 기준으로 함
 router = APIRouter(prefix='/team_post', tags=['TeamPost'])
@@ -62,6 +63,20 @@ async def like(req: PostLikeRequest, request: Request, db: AsyncSession = Depend
 async def vote(req: PollVoteRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """미니 투표 참여·변경·취소 (마감 전까지)"""
     return await teamPostService.vote(request, db, req)
+
+@router.post('/image', response_model=ImageResponse)
+async def upload_image(request: Request, team_uid: str = Form(...), file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+    """본문에 넣을 사진 올리기 (최대 500KB). 글을 저장할 때 글에 연결됨"""
+    data = await file.read(postImageService.MAX_IMAGE_BYTES + 1)
+    return ImageResponse(image_seq=await teamPostService.upload_image(request, db, team_uid, data))
+
+@router.get('/image/{image_seq}')
+async def get_image(image_seq: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """게시글 사진. 번호마다 내용이 바뀌지 않으므로 브라우저가 오래 저장해도 됨"""
+    image = await teamPostService.get_image(request, db, image_seq)
+    return Response(content=image.image, media_type=image.content_type, headers={
+        'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff',
+    })
 
 @router.post('/comment/save', response_model=MessageResponse)
 async def save_comment(req: CommentSaveRequest, request: Request, db: AsyncSession = Depends(get_db)):

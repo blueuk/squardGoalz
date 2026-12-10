@@ -7,8 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.TeamPost import TeamPostPollL, TeamPostPollOptionL, TeamPostPollVoteL
 from teamPost.teamPostRequest import PollInput
 
-OPTION_MIN = 2
-OPTION_MAX = 10
+OPTION_MIN = 2  # 최대 개수 제한은 없음
 QUESTION_LEN = 100
 OPTION_LEN = 50
 MINUTE_STEP = 10
@@ -22,8 +21,8 @@ def validate(poll: PollInput) -> tuple:
     options = [o.strip() for o in poll.options]
     if not question or len(question) > QUESTION_LEN:
         raise _bad(f"투표 질문을 {QUESTION_LEN}자 안으로 입력해주세요.")
-    if not OPTION_MIN <= len(options) <= OPTION_MAX:
-        raise _bad(f"투표 항목은 {OPTION_MIN}개부터 {OPTION_MAX}개까지 만들 수 있습니다.")
+    if len(options) < OPTION_MIN:
+        raise _bad(f"투표 항목을 {OPTION_MIN}개 이상 입력해주세요.")
     if any(not o or len(o) > OPTION_LEN for o in options):
         raise _bad(f"투표 항목을 {OPTION_LEN}자 안으로 입력해주세요.")
     if len(set(options)) != len(options):

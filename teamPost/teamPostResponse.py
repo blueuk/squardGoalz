@@ -73,6 +73,9 @@ class PostSaveResponse(BaseModel):
     message: str
     post_seq: int
 
+class ImageResponse(BaseModel):
+    image_seq: int
+
 class LikeResponse(BaseModel):
     liked: bool
     like_count: int
