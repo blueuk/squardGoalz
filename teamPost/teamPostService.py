@@ -6,12 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import get_session_userid, has_permission
 from models.UserB import UserB
 from models.TeamMemberL import TeamMemberL
-from models.TeamPost import TeamPostL, TeamPostCommentL, TeamPostLikeL, TeamPostViewL, TeamPostH
-from teamPost import teamPostRequest
+from models.TeamPost import TeamPostL, TeamPostCommentL, TeamPostLikeL, TeamPostViewL, TeamPostH, TeamPostPollL
+from teamPost import teamPostRequest, pollService, richText
 
 MANAGE = 'post.manage'  # 관리자 전용: 공지 등록, 상단 고정, 다른 사람 글·덧글 삭제, 로그 조회
 TITLE_MAX = 100
-CONTENT_MAX = 5000
+CONTENT_MAX = 5000  # 서식을 뺀 글자 수
+HTML_MAX = 100000
 COMMENT_MAX = 500
 LOG_LIMIT = 100
 KST = timezone(timedelta(hours=9))
@@ -64,7 +65,7 @@ def _text(value: str, label: str, limit: int) -> str:
 def _log(db: AsyncSession, post: TeamPostL, action_cd: str, viewer: Viewer):
     db.add(TeamPostH(
         team_uid=post.team_uid, post_seq=post.post_seq, action_cd=action_cd, category_cd=post.category_cd,
-        title=post.title, content=post.content, create_id=viewer.userid, create_name=viewer.name, create_dt=_now(),
+        title=post.title, content=post.content, html_yn=post.html_yn, create_id=viewer.userid, create_name=viewer.name, create_dt=_now(),
     ))
 
 async def _like_count(db: AsyncSession, target_cd: str, target_seq: int) -> int:
@@ -82,10 +83,12 @@ async def _summaries(db: AsyncSession, posts: list) -> list:
         TeamPostLikeL.target_cd == 'post', TeamPostLikeL.target_seq.in_(seqs)).group_by(TeamPostLikeL.target_seq))).all())
     comments = dict((await db.execute(select(TeamPostCommentL.post_seq, func.count()).where(
         TeamPostCommentL.post_seq.in_(seqs), TeamPostCommentL.delete_yn == 'N').group_by(TeamPostCommentL.post_seq))).all())
+    polls = set((await db.execute(select(TeamPostPollL.post_seq).where(TeamPostPollL.post_seq.in_(seqs)))).scalars().all())
     return [{
         'post_seq': p.post_seq, 'category_cd': p.category_cd, 'title': p.title, 'pinned': p.pin_yn == 'Y',
         'writer_name': p.create_name or '알 수 없음', 'create_dt': p.create_dt, 'update_dt': p.update_dt,
         'view_count': views.get(p.post_seq, 0), 'like_count': likes.get(p.post_seq, 0), 'comment_count': comments.get(p.post_seq, 0),
+        'has_poll': p.post_seq in polls,
     } for p in posts]
 
 async def get_list(db: AsyncSession, req: teamPostRequest.PostListRequest):
@@ -119,6 +122,8 @@ async def get_detail(request: Request, db: AsyncSession, post_seq: int):
     return {
         **(await _summaries(db, [post]))[0],
         'content': post.content,
+        'html': post.html_yn == 'Y',
+        'poll': await pollService.get(db, post_seq, viewer.userid, _now()),
         'liked': liked,
         'can_edit': own and (post.category_cd != 'notice' or viewer.manager),
         'can_delete': own or viewer.manager,
@@ -142,7 +147,14 @@ async def add_view(request: Request, db: AsyncSession, post_seq: int) -> int:
 
 async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSaveRequest) -> int:
     title = _text(req.title, '제목', TITLE_MAX)
-    content = _text(req.content, '본문', CONTENT_MAX)
+    if req.html:
+        if len(req.content) > HTML_MAX:
+            raise HTTPException(status_code=400, detail="본문 서식이 너무 많습니다. 서식을 줄여주세요.")
+        content, plain = richText.clean(req.content)
+        _text(plain, '본문', CONTENT_MAX)
+    else:
+        content = _text(req.content, '본문', CONTENT_MAX)
+    html_yn = 'Y' if req.html else 'N'
     if req.post_seq is None:
         viewer = await get_viewer(request, db, req.team_uid)
         post = TeamPostL(team_uid=req.team_uid, pin_yn='N', delete_yn='N',
@@ -155,15 +167,20 @@ async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSave
     if 'notice' in (req.category_cd, post.category_cd) and not viewer.manager:
         raise HTTPException(status_code=403, detail="공지사항은 관리자만 쓸 수 있습니다.")
 
+    values = (req.category_cd, title, content, html_yn)
     if req.post_seq is None:
-        post.category_cd, post.title, post.content = req.category_cd, title, content
+        post.category_cd, post.title, post.content, post.html_yn = values
         db.add(post)
-        await db.flush()  # 글 번호를 받아 로그에 남김
+        await db.flush()  # 글 번호를 받아 로그와 투표에 씀
+        if req.poll:
+            await pollService.save(db, post.post_seq, req.poll, _now())
         _log(db, post, 'create', viewer)
-    elif (post.category_cd, post.title, post.content) != (req.category_cd, title, content):
-        _log(db, post, 'update', viewer)  # 바뀌기 전 내용을 보관
-        post.category_cd, post.title, post.content = req.category_cd, title, content
-        post.update_id, post.update_dt = viewer.userid, _now()
+    else:
+        poll_changed = 'poll' in req.model_fields_set and await pollService.save(db, post.post_seq, req.poll, _now())
+        if poll_changed or (post.category_cd, post.title, post.content, post.html_yn) != values:
+            _log(db, post, 'update', viewer)  # 바뀌기 전 내용을 보관
+            post.category_cd, post.title, post.content, post.html_yn = values
+            post.update_id, post.update_dt = viewer.userid, _now()
     await db.commit()
     return post.post_seq
 
@@ -201,6 +218,13 @@ async def like(request: Request, db: AsyncSession, req: teamPostRequest.PostLike
     await db.commit()
     return {'liked': req.like, 'like_count': await _like_count(db, req.target_cd, req.target_seq)}
 
+async def vote(request: Request, db: AsyncSession, req: teamPostRequest.PollVoteRequest):
+    post = await _post(db, req.post_seq)
+    viewer = await get_viewer(request, db, post.team_uid)
+    await pollService.vote(db, req.post_seq, req.option_seqs, viewer.userid, viewer.name, _now())
+    await db.commit()
+    return await pollService.get(db, req.post_seq, viewer.userid, _now())
+
 async def save_comment(request: Request, db: AsyncSession, req: teamPostRequest.CommentSaveRequest):
     content = _text(req.content, '덧글', COMMENT_MAX)
     if req.comment_seq is None:
@@ -235,5 +259,5 @@ async def get_logs(request: Request, db: AsyncSession, team_uid: str):
                              .order_by(TeamPostH.log_seq.desc()).limit(LOG_LIMIT))).scalars().all()
     return [{
         'log_seq': r.log_seq, 'post_seq': r.post_seq, 'action_cd': r.action_cd, 'category_cd': r.category_cd,
-        'title': r.title, 'content': r.content, 'worker_name': r.create_name or '알 수 없음', 'create_dt': r.create_dt,
+        'title': r.title, 'content': r.content, 'html': r.html_yn == 'Y', 'worker_name': r.create_name or '알 수 없음', 'create_dt': r.create_dt,
     } for r in rows]
