@@ -7,7 +7,7 @@ from auth import get_session_userid, has_permission
 from models.UserB import UserB
 from models.TeamMemberL import TeamMemberL
 from models.TeamPost import TeamPostL, TeamPostCommentL, TeamPostLikeL, TeamPostViewL, TeamPostH, TeamPostPollL
-from teamPost import teamPostRequest, pollService, richText
+from teamPost import teamPostRequest, pollService, postImageService, richText
 
 MANAGE = 'post.manage'  # 관리자 전용: 공지 등록, 상단 고정, 다른 사람 글·덧글 삭제, 로그 조회
 TITLE_MAX = 100
@@ -150,10 +150,12 @@ async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSave
     if req.html:
         if len(req.content) > HTML_MAX:
             raise HTTPException(status_code=400, detail="본문 서식이 너무 많습니다. 서식을 줄여주세요.")
-        content, plain = richText.clean(req.content)
-        _text(plain, '본문', CONTENT_MAX)
+        cleaned = richText.clean(req.content)
+        content, images = cleaned.html, cleaned.images
+        if cleaned.text.strip() or not cleaned.media:  # 사진이나 영상만 있는 글은 글자가 없어도 됨
+            _text(cleaned.text, '본문', CONTENT_MAX)
     else:
-        content = _text(req.content, '본문', CONTENT_MAX)
+        content, images = _text(req.content, '본문', CONTENT_MAX), []
     html_yn = 'Y' if req.html else 'N'
     if req.post_seq is None:
         viewer = await get_viewer(request, db, req.team_uid)
@@ -174,8 +176,10 @@ async def save(request: Request, db: AsyncSession, req: teamPostRequest.PostSave
         await db.flush()  # 글 번호를 받아 로그와 투표에 씀
         if req.poll:
             await pollService.save(db, post.post_seq, req.poll, _now())
+        await postImageService.attach(db, post.post_seq, images, viewer.userid)
         _log(db, post, 'create', viewer)
     else:
+        await postImageService.attach(db, post.post_seq, images, viewer.userid)
         poll_changed = 'poll' in req.model_fields_set and await pollService.save(db, post.post_seq, req.poll, _now())
         if poll_changed or (post.category_cd, post.title, post.content, post.html_yn) != values:
             _log(db, post, 'update', viewer)  # 바뀌기 전 내용을 보관
@@ -224,6 +228,24 @@ async def vote(request: Request, db: AsyncSession, req: teamPostRequest.PollVote
     await pollService.vote(db, req.post_seq, req.option_seqs, viewer.userid, viewer.name, _now())
     await db.commit()
     return await pollService.get(db, req.post_seq, viewer.userid, _now())
+
+async def upload_image(request: Request, db: AsyncSession, team_uid: str, data: bytes) -> int:
+    viewer = await get_viewer(request, db, team_uid)
+    return await postImageService.upload(db, team_uid, data, viewer.userid, _now())
+
+async def get_image(request: Request, db: AsyncSession, image_seq: int):
+    """팀 회원만 볼 수 있음. 글로 등록하기 전 사진은 올린 사람만, 삭제된 글의 사진은 로그를 보는 관리자만"""
+    get_session_userid(request)
+    image = await postImageService.get(db, image_seq)
+    viewer = await get_viewer(request, db, image.team_uid)
+    if image.post_seq is None:
+        allowed = image.create_id == viewer.userid
+    else:
+        deleted = (await db.execute(select(TeamPostL.delete_yn).where(TeamPostL.post_seq == image.post_seq))).scalar() != 'N'
+        allowed = viewer.manager or not deleted
+    if not allowed:
+        raise HTTPException(status_code=404, detail="사진이 없습니다.")
+    return image
 
 async def save_comment(request: Request, db: AsyncSession, req: teamPostRequest.CommentSaveRequest):
     content = _text(req.content, '덧글', COMMENT_MAX)

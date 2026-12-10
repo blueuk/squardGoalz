@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, DateTime, Text
+from sqlalchemy import Column, String, Integer, DateTime, Text, LargeBinary
 # 최상단의 database.py에서 Base를 가져옵니다.
 from database import Base
 
@@ -80,6 +80,19 @@ class TeamPostPollVoteL(Base):
     post_seq = Column(Integer, nullable=False, index=True, comment='게시글 번호')
     voter_name = Column(String(50), comment='투표 당시 이름')
     create_dt = Column(DateTime, nullable=False, comment='투표시간 (한국시간)')
+
+class TeamPostImageL(Base):
+    __tablename__ = 'team_post_image_l'
+    __table_args__ = {'comment': '게시글 사진 리스트 (브라우저에서 긴 변 1280px 로 줄인 이미지)'}
+
+    image_seq = Column(Integer, primary_key=True, autoincrement=True, comment='사진 번호')
+    team_uid = Column(String(50), nullable=False, comment='팀아이디')
+    post_seq = Column(Integer, index=True, comment='게시글 번호 (비어 있으면 아직 글로 등록하지 않은 사진, 하루 뒤 삭제)')
+    image = Column(LargeBinary, nullable=False, comment='이미지 바이너리')
+    content_type = Column(String(30), nullable=False, comment='이미지 형식 (image/webp, image/jpeg, image/png)')
+    image_size = Column(Integer, nullable=False, comment='이미지 크기 (byte)')
+    create_id = Column(String(50), nullable=False, comment='올린 사람')
+    create_dt = Column(DateTime, nullable=False, comment='올린 시간 (한국시간)')
 
 class TeamPostH(Base):
     __tablename__ = 'team_post_h'
