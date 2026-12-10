@@ -1,11 +1,9 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
 from datetime import datetime
-from sqlalchemy import select, update, or_
 from datetime import datetime
 import uuid
 from models.UserB import UserB
-from models.TeamMemberL import TeamMemberL
 from models.TeamMemberScoreL import TeamMemberScoreL
 from models.CommonCdB import CommonCdB
 from models.TeamInfoB import TeamInfoB
@@ -18,9 +16,9 @@ async def get_next_seq(db: AsyncSession, userid: str) -> int:
     max_seq = result.scalar()
     return int(max_seq + 1) if max_seq else 1
 
-async def insert_user(db: AsyncSession, req: UserInsertRequest) -> bool:
-    """유저 등록 (UserB + UserH). 이름이 같은 선수가 정확히 1명이면 연결하고 True 반환.
-    연결되지 않으면 관리자가 가입 승인(선수 연결/신규 등록)할 때까지 승인 대기 상태"""
+async def insert_user(db: AsyncSession, req: UserInsertRequest):
+    """유저 등록 (UserB + UserH). 관리자가 가입 승인(선수 연결/신규 등록)할 때까지 승인 대기 상태.
+    이름은 누구나 똑같이 적을 수 있으므로 같은 이름의 선수에게 자동으로 연결하지 않음"""
     now = datetime.now()
 
     # 1. USER_B (유저 기본정보) 등록
@@ -49,20 +47,7 @@ async def insert_user(db: AsyncSession, req: UserInsertRequest) -> bool:
         use_yn='Y'
     ))
 
-    # 3. 탈퇴하지 않았고 아직 계정이 연결되지 않은 동명 선수가 정확히 1명일 때만 연결
-    #    (0명이거나 동명이인이 여럿이면 관리자 승인 대기)
-    candidates = (await db.execute(select(TeamMemberL).where(
-        TeamMemberL.member_name == req.username,
-        TeamMemberL.terminate_dt.is_(None),
-        or_(TeamMemberL.user_id.is_(None), TeamMemberL.user_id == '')
-    ))).scalars().all()
-    linked = len(candidates) == 1
-    if linked:
-        candidates[0].user_id = req.userid
-
-    # 계정 저장과 선수 연결을 한 번에 저장
     await db.commit()
-    return linked
 
 async def get_users(db: AsyncSession, userid: str = None, username: str = None, nickname: str = None, phone: str = None):
     query = select(UserB)

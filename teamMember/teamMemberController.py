@@ -36,8 +36,11 @@ async def insert_team_members(req: TeamMemberInsertRequest, request: Request, db
 
 @router.post("/update", response_model=MessageResponse)
 async def update_team_member(req: TeamMemberUpdateRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    """POST 방식으로 개별 멤버의 정보를 수정합니다."""
-    await require_self_or_permission(request, db, req.team_uid, req.member_uid, 'member.manage')
+    """POST 방식으로 개별 멤버의 정보를 수정합니다. 연결된 계정(user_id)은 본인이라도 선수 관리 권한이 있어야 바꿀 수 있음"""
+    if req.user_id is not None:
+        await require_permission(request, db, 'member.manage')
+    else:
+        await require_self_or_permission(request, db, req.team_uid, req.member_uid, 'member.manage')
     try:
         await teamMemberService.update_team_member(db, req)
         return MessageResponse(message="멤버 정보 수정 완료")
