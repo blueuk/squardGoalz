@@ -2,14 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import require_permission, require_self_or_permission
+from auth import require_permission, require_self_or_permission, require_member
 from vote.voteRequest import *
 from vote.voteResponse import *
 from vote import voteService
 
 router = APIRouter(prefix='/vote', tags=['Vote'])
 
-@router.get('/search', response_model=List[VoteResponse])
+@router.get('/search', response_model=List[VoteResponse], dependencies=[Depends(require_member)])
 async def search(req: VoteSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     return await voteService.get(db, req)
 

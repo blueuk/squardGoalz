@@ -2,17 +2,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import get_session_userid, require_self_or_permission
+from auth import require_self_or_permission, require_member
 from memberMbti.memberMbtiRequest import MemberMbtiSearchRequest, MemberMbtiSaveRequest
 from memberMbti.memberMbtiResponse import MemberMbtiResponse, MessageResponse
 from memberMbti import memberMbtiService
 
 router = APIRouter(prefix='/mbti', tags=['MemberMbti'])
 
-@router.get('/search', response_model=List[MemberMbtiResponse])
+@router.get('/search', response_model=List[MemberMbtiResponse], dependencies=[Depends(require_member)])
 async def search(request: Request, req: MemberMbtiSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
-    """[로그인] 팀원들의 풋살 MBTI 결과를 조회합니다 (나와 잘 맞는 팀원 보기용)."""
-    get_session_userid(request)
+    """[팀원] 팀원들의 풋살 MBTI 결과를 조회합니다 (나와 잘 맞는 팀원 보기용)."""
     return await memberMbtiService.get(db, req)
 
 @router.post('/save', response_model=MessageResponse)

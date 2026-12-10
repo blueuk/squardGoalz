@@ -2,14 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import require_permission
+from auth import require_permission, require_member
 from memberScore.memberScoreRequest import *
 from memberScore.memberScoreResponse import *
 from memberScore import memberScoreService
 
 router = APIRouter(prefix='/memberScore', tags=['Memberscore'])
 
-@router.get('/search', response_model=List[MemberscoreResponse])
+@router.get('/search', response_model=List[MemberscoreResponse], dependencies=[Depends(require_member)])
 async def search(req: MemberscoreSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     return await memberScoreService.get(db, req)
 

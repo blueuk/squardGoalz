@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 
 from database import get_db
-from auth import require_permission
+from auth import require_permission, require_member
 from position_point.positionRequest import (
     PositionPointSearchRequest, PositionPointInsertRequest,
     PositionPointUpdateRequest, PositionPointDeleteRequest,
@@ -14,7 +14,7 @@ from position_point import positionService
 
 router = APIRouter(prefix="/position_point", tags=["PositionPoint"])
 
-@router.get("/search", response_model=List[PositionPointResponse])
+@router.get("/search", response_model=List[PositionPointResponse], dependencies=[Depends(require_member)])
 async def search_position_points(req: PositionPointSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     """GET 방식으로 position_point_b를 조회합니다."""
     try:

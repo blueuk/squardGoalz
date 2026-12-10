@@ -2,19 +2,19 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import require_permission
+from auth import require_permission, require_member
 from teamArrange.teamArrangeRequest import *
 from teamArrange.teamArrangeResponse import *
 from teamArrange import teamArrangeService
 
 router = APIRouter(prefix='/teamArrange', tags=['Teamarrange'])
 
-@router.get('/search', response_model=List[TeamarrangeResponse])
+@router.get('/search', response_model=List[TeamarrangeResponse], dependencies=[Depends(require_member)])
 async def search(req: TeamarrangeSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     """일정(team_uid, vote_seq)의 팀 배정 이력을 팀번호, 키퍼순서 순으로 조회합니다."""
     return await teamArrangeService.get(db, req)
 
-@router.get('/next', response_model=NextArrangeResponse)
+@router.get('/next', response_model=NextArrangeResponse, dependencies=[Depends(require_member)])
 async def search_next(req: TeamarrangeNextRequest = Depends(), db: AsyncSession = Depends(get_db)):
     """메인 화면용: 오늘 포함 가장 가까운 일정과 그 팀 배정을 한 번에 조회합니다."""
     return await teamArrangeService.get_next(db, req)

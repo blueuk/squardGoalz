@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 
 from database import get_db
-from auth import get_admin_userid, require_permission
+from auth import get_admin_userid, require_permission, require_member
 from teamInfo.teamInfoRequest import (
     TeamInfoSearchRequest, TeamInfoInsertRequest,
     TeamInfoUpdateRequest, TeamInfoDeleteRequest
@@ -13,7 +13,7 @@ from teamInfo import teamInfoService
 
 router = APIRouter(prefix="/team_info", tags=["TeamInfo"])
 
-@router.get("/search", response_model=List[TeamInfoResponse])
+@router.get("/search", response_model=List[TeamInfoResponse], dependencies=[Depends(require_member)])
 async def search_team_info(req: TeamInfoSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     """GET 방식으로 팀 정보 리스트를 조회합니다."""
     try:

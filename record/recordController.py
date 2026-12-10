@@ -2,14 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import get_admin_userid
+from auth import get_admin_userid, require_member
 from record.recordRequest import *
 from record.recordResponse import *
 from record import recordService
 
 router = APIRouter(prefix='/record', tags=['Record'])
 
-@router.get('/search', response_model=List[RecordResponse])
+@router.get('/search', response_model=List[RecordResponse], dependencies=[Depends(require_member)])
 async def search(req: RecordSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     return await recordService.get(db, req)
 

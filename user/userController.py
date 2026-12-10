@@ -5,7 +5,7 @@ from typing import List, Optional
 from database import get_db
 from sqlalchemy import select, func
 from models.UserB import UserB
-from auth import get_session_userid, get_admin_userid, get_auth_cd, ADMIN_AUTH_CD
+from auth import get_session_userid, get_admin_userid, get_auth_cd, is_approved, ADMIN_AUTH_CD
 from user.userRequest import UserInsertRequest, UserUpdateRequest
 from user.userResponse import UserBResponse, MessageResponse
 from user import userService
@@ -38,8 +38,10 @@ async def get_users(
     phone: Optional[str] = None,
     db: AsyncSession = Depends(get_db)
 ):
-    """[로그인] 지정된 조건(userid, username, nickname, phone)으로 UserB 목록 조회"""
-    get_session_userid(request)
+    """[로그인] 지정된 조건(userid, username, nickname, phone)으로 UserB 목록 조회. 승인 대기 계정은 자기 정보만"""
+    me = get_session_userid(request)
+    if userid != me and not await is_approved(db, me):
+        raise HTTPException(status_code=403, detail="가입 승인 후 이용할 수 있습니다.")
     try:
         users = await userService.get_users(db, userid, username, nickname, phone)
         return users

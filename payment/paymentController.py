@@ -2,14 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 from database import get_db
-from auth import require_permission
+from auth import require_permission, require_member
 from payment.paymentRequest import *
 from payment.paymentResponse import *
 from payment import paymentService
 
 router = APIRouter(prefix='/payment', tags=['Payment'])
 
-@router.get('/search', response_model=List[PaymentResponse])
+@router.get('/search', response_model=List[PaymentResponse], dependencies=[Depends(require_member)])
 async def search(req: PaymentSearchRequest = Depends(), db: AsyncSession = Depends(get_db)):
     return await paymentService.get(db, req)
 
