@@ -13,6 +13,7 @@ class PostSummary(BaseModel):
     view_count: int
     like_count: int
     comment_count: int
+    has_poll: bool
 
 class PostListResponse(BaseModel):
     total: int
@@ -29,8 +30,28 @@ class CommentResponse(BaseModel):
     can_edit: bool
     can_delete: bool
 
+class PollOptionResponse(BaseModel):
+    option_seq: int
+    content: str
+    count: Optional[int] = None  # 마감 전 비공개면 없음
+    voters: List[str]  # 익명이면 항상 빈 목록
+
+class PollResponse(BaseModel):
+    question: str
+    anonymous: bool
+    multiple: bool
+    hide_result: bool
+    end_dt: datetime
+    closed: bool
+    result_visible: bool
+    voter_count: int
+    my_options: List[int]
+    options: List[PollOptionResponse]
+
 class PostDetailResponse(PostSummary):
     content: str
+    html: bool
+    poll: Optional[PollResponse] = None
     liked: bool
     can_edit: bool
     can_delete: bool
@@ -44,6 +65,7 @@ class PostLogResponse(BaseModel):
     category_cd: Optional[str] = None
     title: Optional[str] = None
     content: Optional[str] = None
+    html: bool
     worker_name: str
     create_dt: datetime
 

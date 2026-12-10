@@ -4,10 +4,10 @@ from typing import List
 from database import get_db
 from teamPost.teamPostRequest import (
     PostListRequest, PostSaveRequest, PostSeqRequest, PostPinRequest, PostLikeRequest,
-    CommentSaveRequest, CommentDeleteRequest,
+    CommentSaveRequest, CommentDeleteRequest, PollVoteRequest,
 )
 from teamPost.teamPostResponse import (
-    PostListResponse, PostDetailResponse, PostLogResponse, PostSaveResponse, LikeResponse, ViewResponse, MessageResponse,
+    PostListResponse, PostDetailResponse, PostLogResponse, PostSaveResponse, LikeResponse, ViewResponse, PollResponse, MessageResponse,
 )
 from teamPost import teamPostService
 
@@ -57,6 +57,11 @@ async def pin(req: PostPinRequest, request: Request, db: AsyncSession = Depends(
 async def like(req: PostLikeRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """게시글·덧글 좋아요 / 취소"""
     return await teamPostService.like(request, db, req)
+
+@router.post('/poll/vote', response_model=PollResponse)
+async def vote(req: PollVoteRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """미니 투표 참여·변경·취소 (마감 전까지)"""
+    return await teamPostService.vote(request, db, req)
 
 @router.post('/comment/save', response_model=MessageResponse)
 async def save_comment(req: CommentSaveRequest, request: Request, db: AsyncSession = Depends(get_db)):
