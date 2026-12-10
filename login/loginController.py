@@ -61,11 +61,11 @@ async def register(
     )
 
     try:
-        linked = await userService.insert_user(db, req)
+        await userService.insert_user(db, req)
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=f"회원가입 중 오류가 발생했습니다: {str(e)}")
 
-    # linked=False 이면 관리자가 가입 승인할 때까지 승인 대기
-    return {"message": "회원가입이 완료되었습니다.", "linked": linked}
+    # 관리자가 가입 승인할 때까지 승인 대기
+    return {"message": "회원가입이 완료되었습니다."}
 
