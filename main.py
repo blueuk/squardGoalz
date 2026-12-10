@@ -25,6 +25,7 @@ from youtube.youtubeController import router as youtube_router
 from permission.permissionController import router as permission_router
 from memberMbti.memberMbtiController import router as member_mbti_router
 from memberProfile.memberProfileController import router as member_profile_router
+from teamPost.teamPostController import router as team_post_router
 
 # 앱 생명주기 관리 (시작 및 종료 시 DB 연결/해제 설정)
 @asynccontextmanager
@@ -83,6 +84,7 @@ app.include_router(youtube_router)
 app.include_router(permission_router)
 app.include_router(member_mbti_router)
 app.include_router(member_profile_router)
+app.include_router(team_post_router)
 
 @app.get("/")
 async def root():

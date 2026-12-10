@@ -21,7 +21,8 @@ PERMISSIONS = [
 ]
 
 # 관리자 전용 (역할에 부여할 수 없음)
-ADMIN_ONLY_PERMISSIONS = ['auth.manage']
+# post.manage: 공지 등록, 상단 고정, 다른 사람 글·덧글 삭제, 게시글 로그
+ADMIN_ONLY_PERMISSIONS = ['auth.manage', 'post.manage']
 
 GRANTABLE_CODES = {p[0] for p in PERMISSIONS}
 ALL_CODES = [p[0] for p in PERMISSIONS] + ADMIN_ONLY_PERMISSIONS
