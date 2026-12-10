@@ -47,7 +47,11 @@ jobs:
             
             # 가상환경 활성화 및 패키지 설치
             source venv/bin/activate
-            pip install -r requirements.txt
+            echo "== 설치 전 버전 (문제가 생기면 되돌릴 때 참고) =="
+            python --version && pip freeze
+            # 설치나 앱 불러오기에 실패하면 여기서 멈춤 → 아래에서 종료하기 전이므로 기존 서버는 계속 동작
+            pip install -r requirements.txt || exit 1
+            python -c "import main" || { echo "앱을 불러오지 못해 배포를 중단합니다."; exit 1; }
             
             # 기존 프로세스 확실히 종료 (fuser, netstat, ss 총동원)
             fuser -k -n tcp 8000 2>/dev/null || true
